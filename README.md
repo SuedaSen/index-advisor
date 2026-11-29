@@ -1,100 +1,116 @@
-# CSE 510 PostgreSQL Index Advisor
+# CSE 510 Group 7 PostgreSQL Index Advisor
 
-**CSE 510 — Group 7**  
-**Sueda Sen and Mehmet Aksit**
+This artifact reproduces the code paths and experiments reported in **A Budget Aware Workload Index Advisor for PostgreSQL**. It is a Java 21 project that reads weighted SQL workloads, derives B-tree candidates, evaluates them with PostgreSQL and HypoPG, selects candidates under a storage budget, and validates selected configurations with temporary physical indexes.
 
-This repository contains our CSE 510 project artifact.
+## What is included
 
-We build a workload-aware PostgreSQL index advisor. It parses weighted SQL workloads, extracts filter/join/order-by evidence, generates B-tree candidates, evaluates them through HypoPG without building physical indexes, and selects a configuration under a storage budget.
+- `src/`: advisor implementation and five DB-independent JUnit tests.
+- `workloads/`: the three TPC-H workload profiles used in the report.
+- `sql/`: a DataGrip metadata view and a focused Q1 plan demonstration.
+- `scripts/`: environment checks and commands for every reported experiment.
+- `output/reports/`: stored output from the reported experiments.
+- `docs/`: evidence summaries used to prepare the report.
 
-The project has four layers:
-
-1. **Candidate generation:** We derive single-column and composite B-tree candidates from SQL structure.
-2. **What-if selection:** We remove candidates already covered by existing B-tree/primary-key indexes, estimate benefits with HypoPG, and select a configuration under a storage budget.
-3. **Strategy comparison:** We compare independent ranking, static benefit-per-byte, and our joint re-evaluation policy.
-4. **Physical validation:** We create temporary real indexes, use `EXPLAIN ANALYZE`, run repeated measurements, then remove every experiment index. A write-aware policy additionally balances read benefit against maintenance exposure from `orders` INSERTs and `o_orderdate` UPDATEs.
+Raw TPC-H data is intentionally not included. The course instructions allow public datasets to be referenced instead of packaged. Obtain the TPC-H tools and specification from the Transaction Processing Performance Council: <https://www.tpc.org/tpch/>.
 
 ## Requirements
 
-- Java 21 and Maven
-- Docker PostgreSQL with the `hypopg` extension
-- TPC-H SF1 data in schema `tpch`
+1. Java 21 and Maven 3.9 or newer.
+2. PostgreSQL 17 reachable through JDBC.
+3. The PostgreSQL `hypopg` extension installed and enabled in the experiment database.
+4. TPC-H data at scale factor 1 loaded in schema `tpch`.
+5. A shell with `bash`; `psql` is needed only for the optional database check.
 
-The applications default to `jdbc:postgresql://localhost:5432/index_advisor` with user `advisor`. Override these with `ADVISOR_DB_URL`, `ADVISOR_DB_USER`, and `ADVISOR_DB_PASSWORD` when needed.
+The project uses Maven to download Java dependencies. Its direct dependencies are PostgreSQL JDBC 42.7.13, Jackson Databind 2.20.1, JSqlParser 5.3, and JUnit Jupiter 5.11.4.
 
-## Run
+## Database prerequisites
 
-The Docker PostgreSQL database must be running with the `hypopg` extension and the `tpch` schema loaded.
+Create a PostgreSQL database and enable HypoPG:
 
-```bash
-cd /Users/suedasen/Documents/CSE510-index-advisor
-JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home mvn test
-JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
-mvn --quiet exec:java \
--Dexec.mainClass=edu.asu.cse510.indexadvisor.WorkloadDemoApplication \
--Dexec.args="--budgets 150,500"
+```sql
+CREATE DATABASE index_advisor;
+\c index_advisor
+CREATE EXTENSION IF NOT EXISTS hypopg;
 ```
 
-For a custom workload, pass a JSON file containing `name`, positive `frequency`, and `sql` fields:
+Load a standard TPC-H SF1 dataset into schema `tpch`. The experiment expects the usual TPC-H relation names and at least the following counts:
+
+| Relation | Expected SF1 rows |
+|---|---:|
+| `customer` | 150,000 |
+| `orders` | 1,500,000 |
+| `lineitem` | 6,001,215 |
+| `partsupp` | 800,000 |
+| `supplier` | 10,000 |
+
+Set the JDBC connection values before running Java applications. The values below match the original local development setup; replace them for your database.
 
 ```bash
--Dexec.args="--workload /absolute/path/to/workload.json --budgets 150,500"
+export ADVISOR_DB_URL='jdbc:postgresql://localhost:5432/index_advisor'
+export ADVISOR_DB_USER='advisor'
+export ADVISOR_DB_PASSWORD='advisor_dev_password'
 ```
 
-The advisor uses PostgreSQL optimizer cost for candidate ranking. We validate final recommendations separately with physical indexes and `EXPLAIN ANALYZE` runtime experiments.
-
-## Unit tests
-
-The DB-independent JUnit suite checks the Java logic that belongs to the advisor: SQL feature extraction, single/composite candidate generation, deterministic index definitions, and bundled workload loading. Run it with:
+Then verify the installation and data:
 
 ```bash
-JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home mvn clean test
+./scripts/check_environment.sh
+PGPASSWORD="$ADVISOR_DB_PASSWORD" psql -h localhost -U "$ADVISOR_DB_USER" -d index_advisor -f scripts/verify_tpch_sf1.sql
 ```
 
-The current suite contains five tests and does not require Docker or a live PostgreSQL connection.
-
-## Reproduce the main experiments
-
-Run the estimated strategy comparison across all three workload profiles:
+## Quick start
 
 ```bash
-JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
-mvn --quiet exec:java \
--Dexec.mainClass=edu.asu.cse510.indexadvisor.StrategyComparisonApplication \
--Dexec.args="--budgets 150,500"
+unzip CSE510-Group7-IndexAdvisor-Artifact.zip
+cd CSE510-index-advisor
+
+./scripts/run_unit_tests.sh
+./scripts/run_estimated_comparison.sh
 ```
 
-Run a three-repetition physical comparison for one profile. Temporary indexes are removed automatically:
+The test suite does not need a running database. The strategy-comparison command and all physical-validation commands do.
 
-```bash
-JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
-mvn --quiet exec:java \
--Dexec.mainClass=edu.asu.cse510.indexadvisor.PhysicalStrategyValidationApplication \
--Dexec.args="--workload workloads/tpch-balanced-mixed.json --budget 500 --repetitions 3"
+## Reproduce the reported results
+
+Run every command from the repository root. Each script stops on the first shell error.
+
+| Script | Purpose | Database writes |
+|---|---|---|
+| `run_unit_tests.sh` | Runs SQL parsing, candidate generation, workload loading, and index-definition tests | None |
+| `run_estimated_comparison.sh` | Compares independent, static benefit-per-byte, and joint selection with HypoPG | Hypothetical indexes only |
+| `run_physical_validation.sh` | Runs three repetitions for all workload profiles at a 500 MB estimated budget | Temporary `idx_physical_validation_*` indexes; removed automatically |
+| `run_write_aware_sensitivity.sh` | Compares write-aware selections at penalty weights 1.0 and 5.0 | Hypothetical indexes only |
+| `run_q1_plan_demo.sh` | Reproduces the focused Q1 plan comparison | Temporary `idx_demo_q1_orders_date`; removed by the SQL script |
+
+The physical experiment performs three warm-ups and seven timed executions for each query/configuration, then reports the median. It alternates strategy order across repetitions. Reports are written beneath `output/reports/`; preserve those files when comparing against the submitted technical report.
+
+## Reproducibility notes
+
+- The 150 MB and 500 MB budgets apply to HypoPG's index-size estimate. Physical index bytes are measured separately because the two values can differ.
+- PostgreSQL cache state, statistics, machine load, and database version can change elapsed time. Reproduction should compare conclusions and trends rather than expect identical milliseconds.
+- The workload profiles hold SQL templates and data constant; only query frequency differs.
+- The write-aware policy is a configurable selection priority. The report presents a sensitivity result and does not claim a universal reduction in write overhead.
+- No LLM prompts or synthetic-data generators are used by the project itself.
+
+## Repository layout
+
+```text
+src/main/java/                 Advisor and experiment applications
+src/test/java/                 DB-independent JUnit tests
+src/main/resources/workloads/  Default five-query workload
+workloads/                     Three profile JSON files
+scripts/                       Reproduction entry points
+sql/                           Optional DataGrip helpers
+docs/                          Result and experiment evidence summaries
+output/reports/                Stored experimental outputs
 ```
 
-Compare read-only and write-aware selection under a tighter storage budget:
+## Cleanup and safety
 
-```bash
-JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
-mvn --quiet exec:java \
--Dexec.mainClass=edu.asu.cse510.indexadvisor.WriteAwareSelectionApplication \
--Dexec.args="--workload workloads/tpch-balanced-mixed.json --budget 150 --write-penalty 1.0"
-```
+The physical validation names its indexes with `idx_physical_validation_` and deletes them in a `finally` block. The Q1 demo drops its `idx_demo_q1_orders_date` index at both the beginning and the end of the script. Run experiments against a disposable copy of the TPC-H database if you need strict isolation from other work.
 
-Physically validate write overhead for those two selections. The 10,000-row INSERT and UPDATE batches are each rolled back:
+## Team and disclosure
 
-```bash
-JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
-mvn --quiet exec:java \
--Dexec.mainClass=edu.asu.cse510.indexadvisor.PhysicalWriteAwareValidationApplication \
--Dexec.args="--workload workloads/tpch-balanced-mixed.json --budget 150 --write-penalty 1.0"
-```
+Mehmet Aksit implemented workload analysis, SQL parsing, candidate generation, integration, and unit tests. Sueda Sen implemented selection strategies, benchmarking, physical validation, documentation, and visual evidence. Both members contributed to architecture, experiment design, result interpretation, report, and presentation.
 
-## Verified findings
-
-At a 500 MB HypoPG-estimated budget, we physically measured Dashboard/read-heavy, Balanced Mixed, and Analytical Aggregation workloads using three independent repetitions, alternating strategy order. Joint re-evaluation used less physical index storage in all three profiles, but executor runtime varied by workload: it was slower on Dashboard, near-equivalent on Balanced Mixed, and slightly faster on Analytical Aggregation. This is why the project reports physical validation rather than treating optimizer estimates as runtime guarantees.
-
-The write-aware selector is included as a configurable policy experiment. In the current Balanced Mixed workload, a penalty weight of 1.0 did not change the selected index membership; a weight of 5.0 added a `customer` index while retaining the date-based `orders` index. We report this sensitivity result instead of making a general claim that write-aware selection always reduces write overhead.
-
-See [docs/physical-experiment-summary.md](docs/physical-experiment-summary.md) for the evidence summary and `output/reports/` for the full, reproducible reports.
+Coding-assistant tools were used to help organize this artifact package and typeset the accompanying technical report. The source code and reported experiment outputs are included for inspection and reproduction.

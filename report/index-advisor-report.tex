@@ -1,0 +1,140 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{cite}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{url}
+\usepackage{array}
+\usepackage{booktabs}
+
+\begin{document}
+
+\title{A Budget Aware Workload Index Advisor for PostgreSQL}
+
+\author{\IEEEauthorblockN{Mehmet Aksit \and Sueda Sen}
+\IEEEauthorblockA{CSE 510 Database Management System Implementation\\
+Arizona State University\\
+Tempe, Arizona, USA}}
+
+\maketitle
+
+\begin{abstract}
+Secondary indexes can accelerate a read workload while consuming storage and adding maintenance work to writes. We implement a Java index advisor for PostgreSQL that accepts weighted SQL workloads, extracts index evidence from query structure, evaluates B-tree candidates with HypoPG, and selects a configuration subject to a storage budget. Unlike independent ranking, our selection policy recomputes each candidate's marginal benefit after every accepted index to avoid counting overlapping value twice. We evaluate five TPC-H SF1 query templates under three frequency profiles. HypoPG estimates show that joint re-evaluation produces equal or larger estimated read-cost reductions with less estimated storage. Physical PostgreSQL experiments qualify that result: joint selection always used less physical index space, but runtime depended on the workload. The report therefore treats optimizer estimates as selection signals and uses measured execution time for performance claims.
+\end{abstract}
+
+\begin{IEEEkeywords}
+database tuning, index selection, PostgreSQL, HypoPG, workload optimization
+\end{IEEEkeywords}
+
+\section{Introduction}
+Database indexes present a resource-allocation problem. An index can avoid scans or sorting for one query, but it occupies storage, can overlap with another index, and must be maintained as rows are inserted or updated. Selecting each candidate independently can therefore produce a configuration whose apparent benefits cannot all be realized together.
+
+We built a workload-aware PostgreSQL index advisor for this setting. The system takes a JSON workload in which each SQL template has a positive frequency. It extracts filter, join, and ordering columns; proposes single-column and two-column B-tree indexes; rejects candidates covered by existing primary-key or B-tree indexes; and uses hypothetical indexes to compare alternatives before creating real structures. TPC-H supplies a decision-support workload and schema for the evaluation \cite{tpch}.
+
+Our contributions are: (1) a Java implementation that derives and filters candidates from weighted SQL, (2) a joint marginal-benefit selector under a hard storage budget, (3) controlled workload-profile experiments that change only frequencies, and (4) physical PostgreSQL validation that separates optimizer estimates from executor runtime. The last contribution is important because PostgreSQL documents that plans and costs can vary with statistics and planner behavior \cite{postgres_explain}.
+
+\section{System Overview}
+Fig.~\ref{fig:pipeline} summarizes the implementation. The input layer loads five parameter-free TPC-H SQL templates and weights them by frequency. JSqlParser converts each statement into a traversable Java representation \cite{jsqlparser}. The analyzer records columns used in predicates, joins, and \texttt{ORDER BY}; the generator then proposes deterministic B-tree definitions, including both orders of eligible two-column keys. Existing-index filtering removes candidates already covered by PostgreSQL indexes.
+
+\begin{figure*}[t]
+\centering
+\fbox{\begin{minipage}{0.94\textwidth}
+\centering\small
+\textbf{Weighted SQL workload} \quad $\longrightarrow$ \quad
+\textbf{SQL feature extraction} \quad $\longrightarrow$ \quad
+\textbf{B-tree candidates and coverage filter} \quad $\longrightarrow$ \quad
+\textbf{HypoPG cost and size evaluation} \quad $\longrightarrow$ \quad
+\textbf{Budgeted joint selection} \quad $\longrightarrow$ \quad
+\textbf{Physical \texttt{EXPLAIN ANALYZE} validation}
+\end{minipage}}
+\caption{Advisor pipeline. The decision layer is Java; HypoPG provides what-if PostgreSQL estimates, and a separate physical experiment validates the selected configurations.}
+\label{fig:pipeline}
+\end{figure*}
+
+HypoPG allows PostgreSQL to estimate hypothetical-index cost and size without building the index \cite{hypopg}. For each workload, the advisor computes a frequency-weighted sum of the root planner cost returned by \texttt{EXPLAIN (FORMAT JSON)}. HypoPG's \texttt{hypopg\_create\_index} makes one candidate visible to the planner, and \texttt{hypopg\_reset} clears the temporary state after evaluation. The output is a storage-bounded recommendation, not a claim that estimated cost equals elapsed time.
+
+\section{Selection Policy and Technical Details}
+\subsection{Joint Re-evaluation}
+Let $C(S)$ be the frequency-weighted planner cost of a selected candidate set $S$, and let $b(i)$ be HypoPG's estimated size for candidate $i$. At each step, the advisor considers every candidate that fits the remaining budget and scores its marginal value per byte:
+\begin{equation}
+\mathrm{score}(i\mid S) = \frac{C(S)-C(S\cup\{i\})}{b(i)}.
+\label{eq:score}
+\end{equation}
+The policy adds the highest-scoring candidate only when its marginal improvement reaches 0.01\% of the baseline workload cost. It then recomputes all remaining scores under the new set $S$. This procedure differs from two baselines: independent ranking sorts candidates by isolated benefit, while static benefit-per-byte sorts once and never revisits interactions.
+
+The candidate generator produced 26 unique candidates before coverage filtering for the five-query workload. Composite order matters because PostgreSQL B-trees use a leftmost-prefix ordering. For example, the stored evidence shows a larger isolated estimated gain for \texttt{lineitem(l\_shipmode, l\_shipdate)} than for the reversed order. These candidates are evaluated through the same PostgreSQL optimizer and the same storage budget for all selection policies.
+
+\subsection{Write-aware Extension}
+The implementation also includes a configurable write-aware variant. A user supplies table-level exposure for inserts and column-level exposure for updates. The policy retains the read-cost benefit in the report but discounts selection priority by $1 + w\,e(i)$, where $w$ is a penalty weight and $e(i)$ is the explicit exposure of candidate $i$. This is a transparent preference model rather than a predictor of PostgreSQL's internal write time. On the Balanced Mixed workload at 150 MB, a weight of 1.0 preserved the read-only membership; a weight of 5.0 added \texttt{customer(c\_mktsegment, c\_custkey)} while retaining \texttt{orders(o\_orderdate)}. We therefore report sensitivity rather than a universal write-performance claim.
+
+\section{Experiments}
+\subsection{Setup}
+We evaluated PostgreSQL 17 with TPC-H SF1. The \texttt{tpch} schema contains eight tables, and the workload contains five fixed templates involving joins, filters, ordering, and aggregation. The three workload profiles share exactly those templates and database contents; only their query frequencies change. This design isolates workload composition from query semantics and data scale.
+
+The estimated comparison uses 150 MB and 500 MB HypoPG budgets. For the physical comparison, each profile uses the 500 MB estimated budget and three independent repetitions. Within each configuration, the benchmark performs three warm-up executions and seven timed executions per query, using the median. Strategy order alternates by repetition. The benchmark verifies TPC-H row counts, creates temporary \texttt{idx\_physical\_validation\_*} indexes, measures with \texttt{EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)}, and removes the temporary indexes afterward. The \texttt{BUFFERS} option records buffer accesses in PostgreSQL's plan output \cite{postgres_explain}.
+
+The accompanying artifact contains the source code, workload JSON files, setup checks, one script per reported experiment, and the stored result reports used here. Raw TPC-H data is not packaged because it is public and large; the README specifies the dataset source, expected SF1 row counts, and loading prerequisites.
+
+\begin{table}[t]
+\caption{Estimated read-cost improvement and used HypoPG space at 500 MB.}
+\label{tab:estimated}
+\centering
+\footnotesize
+\begin{tabular}{lrrrr}
+\toprule
+\textbf{Profile} & \multicolumn{2}{c}{\textbf{Independent}} & \multicolumn{2}{c}{\textbf{Joint}} \\
+ & Gain & MB & Gain & MB \\
+\midrule
+Dashboard & 75.14\% & 486.6 & 79.69\% & 394.0 \\
+Balanced & 44.09\% & 486.6 & 48.21\% & 386.8 \\
+Analytical & 23.86\% & 486.0 & 24.51\% & 386.4 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Results}
+Table~\ref{tab:estimated} shows the estimated comparison. Joint re-evaluation improved or matched independent ranking on all three profiles while leaving more estimated budget unused. On Dashboard, for example, it improved estimated cost reduction from 75.14\% to 79.69\% while using 394.0 MB instead of 486.6 MB. These gains motivate joint selection but remain planner-based estimates.
+
+Table~\ref{tab:physical} reports executor-level results. Joint selection used 1.5--7.2\% less physical index storage in every profile. It was slower on the Dashboard workload, near equivalent on Balanced Mixed, and slightly faster on Analytical Aggregation. The Dashboard result demonstrates the central limitation: the independent set kept additional overlapping \texttt{orders} indexes that helped its high-frequency reports in real execution even though joint selection gave a more compact estimate.
+
+\begin{table*}[t]
+\caption{Three-repetition physical validation at a 500 MB HypoPG estimated budget. Times are frequency-weighted median milliseconds; physical MB measures indexes actually created in PostgreSQL.}
+\label{tab:physical}
+\centering
+\footnotesize
+\begin{tabular}{lrrrrrr}
+\toprule
+\textbf{Profile} & \textbf{Independent time} & \textbf{Joint time} & \textbf{Independent speedup} & \textbf{Joint speedup} & \textbf{Independent MB} & \textbf{Joint MB} \\
+\midrule
+Dashboard read-heavy & 26,487.95 & 44,673.05 & 5.19$\times$ & 3.08$\times$ & 100.4 & 98.9 \\
+Balanced mixed & 43,731.92 & 44,157.96 & 2.33$\times$ & 2.31$\times$ & 113.0 & 104.9 \\
+Analytical aggregation & 114,317.68 & 112,920.73 & 1.42$\times$ & 1.44$\times$ & 112.7 & 104.7 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Why Q3 Remains Near Neutral}
+The close Q3 bars are expected, not an omitted result. Q3 returns one scalar, \texttt{SUM(l\_extendedprice * l\_discount)}, after a one-year \texttt{l\_shipdate} range, a discount range, and \texttt{l\_quantity < 24}. It has no join, ordering, grouping, or \texttt{LIMIT}, so it cannot stop early or eliminate a sort as Q1 can.
+
+More importantly, the analytical joint configuration contains \texttt{lineitem(l\_shipmode, l\_shipdate)} because it substantially helps Q2. Q3 does not constrain the leading \texttt{l\_shipmode} key. The selected set also has no composite key beginning with Q3's full predicate combination and no covering index for the two aggregate inputs. Consequently, an index would still leave PostgreSQL with many qualifying tuples to inspect and aggregate, while an index scan can add lookup overhead. In the three-repetition analytical experiment, Q3 moved only from 149.13 ms to 151.07 ms, or 0.99$\times$. We report this as no material gain, rather than as a meaningful slowdown.
+
+Q3 also explains the ceiling on the analytical workload's total speedup. Its frequency is 700 of 1,260 executions and it accounts for approximately 64\% of the baseline weighted time. If every other query took zero time, the maximum possible speedup would still be about $1/0.64 = 1.56\times$. The measured joint result, 1.44$\times$, is close to that ceiling. The candidate set therefore helps the queries with compatible access paths while exposing Q3 as a remaining bottleneck.
+
+The focused Q1 plan inspection gives an interpretable example of the mechanism. Before the date index, PostgreSQL used a parallel sequential scan, hash join, and sort to return the newest 100 matching orders. With \texttt{orders(o\_orderdate)}, it used a backward index scan, nested loop, and memoization. One captured DataGrip run changed from 297.297 ms to 4.093 ms and reduced shared reads from 30,548 to 3. This one-query inspection illustrates access-path change only; the repeated workload results in Table~\ref{tab:physical} support the study's comparative claims.
+
+\subsection{Scope and Threats to Validity}
+The reported evidence is intentionally bounded to five TPC-H SF1 templates, PostgreSQL 17, and one local machine. Three repetitions, warm-ups, per-query medians, and alternating strategy order reduce timing noise, but they do not establish identical behavior under cold caches, concurrent clients, a larger scale factor, or a write-heavy production trace. The write-aware experiment is therefore presented as a membership-sensitivity study, not as proof of lower write latency. These conditions define the scope of our claims: compact joint configurations are supported by this controlled evaluation, whereas universal runtime superiority is not.
+
+\section{Conclusion}
+The advisor converts weighted SQL evidence into a storage-bounded PostgreSQL index configuration. Joint marginal re-evaluation avoids treating overlapping candidates as independent and produced smaller physical configurations in all three workload profiles. The experiments also show why index selection requires physical validation: cost-model gains did not translate into a uniform runtime advantage. The project therefore supports a narrower conclusion than ``joint is always faster'': workload-aware, interaction-aware selection can create compact configurations, but the final decision should be checked with repeated executor-level measurements and the workload's write exposure.
+
+\section{Workload Assignment}
+Mehmet Aksit implemented workload analysis, SQL parsing, candidate generation, integration, and unit tests. Sueda Sen implemented selection strategies, benchmarking, physical validation, documentation, and visual evidence. Both members contributed to the architecture, experiment design, result interpretation, report, and presentation.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\clearpage
+\section*{Announcement}
+This project was implemented as a new course project rather than as an extension of an external code base. Coding-assistant tools were used to help organize the reproducibility package and typeset this report. The technical claims in the main text are restricted to the repository's stored code and experiment outputs.
+
+\end{document}
