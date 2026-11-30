@@ -72,7 +72,7 @@ We evaluated PostgreSQL 17 with TPC-H SF1. The \texttt{tpch} schema contains eig
 
 The estimated comparison uses 150 MB and 500 MB HypoPG budgets. For the physical comparison, each profile uses the 500 MB estimated budget and three independent repetitions. Within each configuration, the benchmark performs three warm-up executions and seven timed executions per query, using the median. Strategy order alternates by repetition. The benchmark verifies TPC-H row counts, creates temporary \texttt{idx\_physical\_validation\_*} indexes, measures with \texttt{EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)}, and removes the temporary indexes afterward. The \texttt{BUFFERS} option records buffer accesses in PostgreSQL's plan output \cite{postgres_explain}.
 
-The accompanying artifact contains the source code, workload JSON files, setup checks, one script per reported experiment, and the stored result reports used here. Raw TPC-H data is not packaged because it is public and large; the README specifies the dataset source, expected SF1 row counts, and loading prerequisites.
+The artifact includes source code, workload JSON files, setup and experiment scripts, and the stored reports used here. It omits raw TPC-H data; scripts generate public SF1 data locally, load a disposable PostgreSQL schema, and verify its row counts.
 
 \begin{table}[t]
 \caption{Estimated read-cost improvement and used HypoPG space at 500 MB.}

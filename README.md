@@ -19,9 +19,10 @@ Raw TPC-H data is intentionally not included. The course instructions allow publ
 2. PostgreSQL 17 reachable through JDBC.
 3. The PostgreSQL `hypopg` extension installed and enabled in the experiment database.
 4. TPC-H data at scale factor 1 loaded in schema `tpch`.
-5. A shell with `bash`; `psql` is needed only for the optional database check.
+5. A shell with `bash`; `psql` is needed for database setup and physical experiments.
+6. `git`, `make`, and a C compiler only when generating the public TPC-H SF1 data locally.
 
-The project uses Maven to download Java dependencies. Its direct dependencies are PostgreSQL JDBC 42.7.13, Jackson Databind 2.20.1, JSqlParser 5.3, and JUnit Jupiter 5.11.4.
+The project uses Maven to download Java dependencies. Its direct dependencies are PostgreSQL JDBC 42.7.13, Jackson Databind 2.20.1, JSqlParser 5.3, and JUnit Jupiter 5.11.4. `scripts/build_project.sh` resolves these dependencies and builds the project.
 
 ## Database prerequisites
 
@@ -33,7 +34,21 @@ CREATE DATABASE index_advisor;
 CREATE EXTENSION IF NOT EXISTS hypopg;
 ```
 
-Load a standard TPC-H SF1 dataset into schema `tpch`. The experiment expects the usual TPC-H relation names and at least the following counts:
+### Generate and load the public dataset
+
+Raw data is intentionally excluded from this artifact. The following script clones the public `dbgen` source and generates the eight TPC-H SF1 `.tbl` files locally. It does not download or include a prebuilt dataset.
+
+```bash
+./scripts/download_tpch_sf1.sh data/tpch-sf1
+```
+
+After setting the PostgreSQL connection variables below, load those files into a **disposable database**. This deliberately requires `TPCH_RESET_SCHEMA=1` because it drops and recreates the `tpch` schema.
+
+```bash
+TPCH_RESET_SCHEMA=1 ./scripts/load_tpch_sf1.sh data/tpch-sf1/tbl
+```
+
+The loader creates the schema, primary/foreign keys, and HypoPG extension, loads the generated files, runs `ANALYZE`, and verifies the expected SF1 row counts. The experiment expects the following counts:
 
 | Relation | Expected SF1 rows |
 |---|---:|
@@ -64,6 +79,7 @@ PGPASSWORD="$ADVISOR_DB_PASSWORD" psql -h localhost -U "$ADVISOR_DB_USER" -d ind
 unzip CSE510-Group7-IndexAdvisor-Artifact.zip
 cd CSE510-index-advisor
 
+./scripts/build_project.sh
 ./scripts/run_unit_tests.sh
 ./scripts/run_estimated_comparison.sh
 ```
@@ -76,6 +92,9 @@ Run every command from the repository root. Each script stops on the first shell
 
 | Script | Purpose | Database writes |
 |---|---|---|
+| `build_project.sh` | Resolves Maven dependencies and builds the Java project | None |
+| `download_tpch_sf1.sh` | Clones public TPC-H `dbgen` source and generates SF1 `.tbl` files locally | Files only under the chosen output directory |
+| `load_tpch_sf1.sh` | Creates and loads a fresh TPC-H schema from generated `.tbl` files | Replaces the `tpch` schema only with explicit `TPCH_RESET_SCHEMA=1` |
 | `run_unit_tests.sh` | Runs SQL parsing, candidate generation, workload loading, and index-definition tests | None |
 | `run_estimated_comparison.sh` | Compares independent, static benefit-per-byte, and joint selection with HypoPG | Hypothetical indexes only |
 | `run_physical_validation.sh` | Runs three repetitions for all workload profiles at a 500 MB estimated budget | Temporary `idx_physical_validation_*` indexes; removed automatically |
@@ -91,6 +110,7 @@ The physical experiment performs three warm-ups and seven timed executions for e
 - The workload profiles hold SQL templates and data constant; only query frequency differs.
 - The write-aware policy is a configurable selection priority. The report presents a sensitivity result and does not claim a universal reduction in write overhead.
 - No LLM prompts or synthetic-data generators are used by the project itself.
+- Coding-assistant tools were used only to organize this reproducibility package and typeset the accompanying report; they are not part of the advisor, workload generation, or experimental measurement path.
 
 ## Repository layout
 
@@ -107,7 +127,7 @@ output/reports/                Stored experimental outputs
 
 ## Cleanup and safety
 
-The physical validation names its indexes with `idx_physical_validation_` and deletes them in a `finally` block. The Q1 demo drops its `idx_demo_q1_orders_date` index at both the beginning and the end of the script. Run experiments against a disposable copy of the TPC-H database if you need strict isolation from other work.
+The physical validation names its indexes with `idx_physical_validation_` and deletes them in a `finally` block. The Q1 demo drops its `idx_demo_q1_orders_date` index at both the beginning and the end of the script. `load_tpch_sf1.sh` recreates the `tpch` schema only after an explicit opt-in variable. Run experiments against a disposable copy of the TPC-H database if you need strict isolation from other work.
 
 ## Team and disclosure
 
